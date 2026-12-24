@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       draft_zip_path:
-        description: "Path ZIP draft di repo (contoh: drafts/com.garagetrack.app-draft.zip). Kosongkan jika pakai draft-input/"
+        description: "Path ZIP draft di repo (contoh: drafts/com.garagetrack.app-draft.zip)"
         required: false
         default: ""
         type: string
@@ -13,9 +13,7 @@ on:
         required: true
         default: "debug"
         type: choice
-        options:
-          - debug
-          - release
+        options: [debug, release]
 
 permissions:
   contents: read
@@ -23,146 +21,98 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - uses: actions/setup-java@v4
+        with: { distribution: "temurin", java-version: "17" }
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Setup Java 17 (Temurin)
-        uses: actions/setup-java@v4
-        with:
-          distribution: "temurin"
-          java-version: "17"
-
-      - name: Cache Gradle packages
+      - name: Cache Gradle
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('android-wrapper/android/**/*.gradle*', 'android-wrapper/android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
+          restore-keys: gradle-${{ runner.os }}-
 
-      - name: Configure Android SDK env
+      - name: Stage draft & wrapper check
+        id: stage
         shell: bash
         run: |
           set -euo pipefail
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          test -d "$SDK_DIR"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
-          echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          ls -la "$SDK_DIR"
 
-      - name: Stage draft input
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf .work/draft .work/web
-          mkdir -p .work/draft .work/web
-
+          rm -rf .work/draft .work/web && mkdir -p .work/draft .work/web
           if [ -n "${{ inputs.draft_zip_path }}" ]; then
-            echo "Menggunakan ZIP draft: ${{ inputs.draft_zip_path }}"
-            test -f "${{ inputs.draft_zip_path }}"
             unzip -q "${{ inputs.draft_zip_path }}" -d .work/draft
           else
-            echo "Menggunakan folder draft-input/"
-            test -d draft-input
             cp -r draft-input/. .work/draft/
           fi
 
-          ls -la .work/draft
-
           if [ -f .work/draft/web/source.zip ]; then
             unzip -q .work/draft/web/source.zip -d .work/web
-          elif [ -f .work/draft/web/index.html ]; then
-            cp .work/draft/web/index.html .work/web/index.html
           else
-            echo "ERROR: Tidak ditemukan web/source.zip maupun web/index.html di draft."
-            exit 1
+            cp .work/draft/web/index.html .work/web/index.html
           fi
 
-      - name: Check android-wrapper
-        id: wrapper
-        shell: bash
-        run: |
           if [ -f android-wrapper/package.json ] && [ -d android-wrapper/android ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Folder android-wrapper/ belum lengkap (butuh package.json & android/). Build APK dilewati setelah validasi draft."
           fi
 
-      - name: Install wrapper dependencies
-        if: steps.wrapper.outputs.exists == 'true'
-        working-directory: android-wrapper
-        shell: bash
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
-
-      - name: Unpack web source & apply metadata/icons
-        if: steps.wrapper.outputs.exists == 'true'
+      - name: Apply web, icons & metadata
+        if: steps.stage.outputs.exists == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p android-wrapper/www
-          rm -rf android-wrapper/www/*
+          RES="android-wrapper/android/app/src/main/res"
+          mkdir -p android-wrapper/www && rm -rf android-wrapper/www/*
           cp -r .work/web/. android-wrapper/www/
 
-          if [ -d .work/draft/icons ]; then
+          ICON=$(find .work/draft -type f \( -path "*/mipmap-xxxhdpi/ic_launcher.png" -o -iname "*icon*.png" -o -iname "*logo*.png" \) | head -n 1 || true)
+          if [ -n "$ICON" ]; then
             for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
-              if [ -f ".work/draft/icons/$d/ic_launcher.png" ] && [ -d "android-wrapper/android/app/src/main/res/$d" ]; then
-                cp ".work/draft/icons/$d/ic_launcher.png" "android-wrapper/android/app/src/main/res/$d/ic_launcher.png"
-              fi
+              mkdir -p "$RES/$d"
+              cp "$ICON" "$RES/$d/ic_launcher.png" "$RES/$d/ic_launcher_round.png" "$RES/$d/ic_launcher_foreground.png"
             done
           fi
 
           if [ -f .work/draft/apk-build-config.json ]; then
-            APP_NAME=$(node -e "const c=require('./.work/draft/apk-build-config.json'); console.log(c.appName||'App');")
-            PKG_NAME=$(node -e "const c=require('./.work/draft/apk-build-config.json'); console.log(c.packageName||'com.example.app');")
-            VER_NAME=$(node -e "const c=require('./.work/draft/apk-build-config.json'); console.log(c.versionName||'1.0.0');")
-            VER_CODE=$(node -e "const c=require('./.work/draft/apk-build-config.json'); console.log(c.versionCode||1);")
-            echo "App: $APP_NAME | Pkg: $PKG_NAME | Ver: $VER_NAME ($VER_CODE)"
-
-            if [ -f android-wrapper/capacitor.config.json ]; then
-              node -e "
-                const fs=require('fs');
-                const p='android-wrapper/capacitor.config.json';
-                const cfg=JSON.parse(fs.readFileSync(p,'utf8'));
-                cfg.appId=process.env.PKG_NAME;
-                cfg.appName=process.env.APP_NAME;
-                cfg.webDir='www';
-                fs.writeFileSync(p,JSON.stringify(cfg,null,2));
-              " APP_NAME="$APP_NAME" PKG_NAME="$PKG_NAME"
-            fi
+            node -e "
+              const fs = require('fs');
+              const cfg = JSON.parse(fs.readFileSync('.work/draft/apk-build-config.json', 'utf8'));
+              const name = cfg.appName || 'App', pkg = cfg.packageName || 'com.example.app';
+              const verName = cfg.versionName || '1.0.0', verCode = cfg.versionCode || 1;
+              const capPath = 'android-wrapper/capacitor.config.json';
+              if (fs.existsSync(capPath)) {
+                const cap = JSON.parse(fs.readFileSync(capPath, 'utf8'));
+                Object.assign(cap, { appId: pkg, appName: name, webDir: 'www' });
+                fs.writeFileSync(capPath, JSON.stringify(cap, null, 2));
+              }
+              const strPath = '$RES/values/strings.xml';
+              if (fs.existsSync(strPath)) {
+                const esc = name.replace(/[&<>']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;',\"'\":'&apos;'}[m]));
+                fs.writeFileSync(strPath, fs.readFileSync(strPath, 'utf8').replace(/<string name=\"app_name\">.*?<\/string>/, '<string name=\"app_name\">'+esc+'</string>'));
+              }
+              const gradPath = 'android-wrapper/android/app/build.gradle';
+              if (fs.existsSync(gradPath)) {
+                let g = fs.readFileSync(gradPath, 'utf8')
+                  .replace(/applicationId \".*\"/, 'applicationId \"'+pkg+'\"')
+                  .replace(/versionCode \d+/, 'versionCode '+verCode)
+                  .replace(/versionName \".*\"/, 'versionName \"'+verName+'\"');
+                fs.writeFileSync(gradPath, g);
+              }
+            "
           fi
 
-      - name: Sync Capacitor Android
-        if: steps.wrapper.outputs.exists == 'true'
-        working-directory: android-wrapper
-        shell: bash
-        run: npx cap sync android
-
-      - name: Build Debug APK
-        if: steps.wrapper.outputs.exists == 'true' && inputs.build_type == 'debug'
-        working-directory: android-wrapper/android
-        shell: bash
-        run: chmod +x gradlew && ./gradlew assembleDebug
-
-      - name: Build & Sign Release APK
-        if: steps.wrapper.outputs.exists == 'true' && inputs.build_type == 'release'
-        working-directory: android-wrapper/android
+      - name: Sync & Build APK
+        if: steps.stage.outputs.exists == 'true'
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -171,17 +121,17 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$ANDROID_KEYSTORE_BASE64"
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
-          chmod +x gradlew
-          ./gradlew assembleRelease \
-            -Pandroid.injected.signing.store.file="$(pwd)/release.keystore" \
-            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+          (cd android-wrapper && ([ -f package-lock.json ] && npm ci || npm install) && npx cap sync android)
+          cd android-wrapper/android && chmod +x gradlew
+          if [ "${{ inputs.build_type }}" = "release" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
+            ./gradlew assembleRelease -Pandroid.injected.signing.store.file="$(pwd)/release.keystore" -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+          else
+            ./gradlew assembleDebug
+          fi
 
       - name: Upload APK Artifact
-        if: steps.wrapper.outputs.exists == 'true'
+        if: steps.stage.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: app-${{ inputs.build_type }}-apk
