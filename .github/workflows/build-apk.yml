@@ -39,8 +39,17 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK env
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          test -d "$SDK_DIR"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          ls -la "$SDK_DIR"
 
       - name: Stage draft input
         shell: bash
@@ -99,7 +108,7 @@ jobs:
           set -euo pipefail
           mkdir -p android-wrapper/www
           rm -rf android-wrapper/www/*
-          cp -r ../.work/web/. android-wrapper/www/ 2>/dev/null || cp -r .work/web/. android-wrapper/www/
+          cp -r .work/web/. android-wrapper/www/
 
           if [ -d .work/draft/icons ]; then
             for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
