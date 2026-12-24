@@ -1,0 +1,179 @@
+name: Build WebView APK from Draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft_zip_path:
+        description: "Path relatif file *-draft.zip di repo (kosongkan jika memakai folder draft-input/)"
+        required: false
+        default: ""
+      build_type:
+        description: "debug atau release"
+        required: true
+        default: "debug"
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-wrapper
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: android-wrapper/package-lock.json
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install wrapper dependencies
+        run: npm ci
+
+      - name: Stage draft input
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          rm -rf .staging-draft
+          mkdir -p .staging-draft
+
+          if [ -n "${{ inputs.draft_zip_path }}" ]; then
+            test -f "${{ inputs.draft_zip_path }}"
+            unzip -q "${{ inputs.draft_zip_path }}" -d .staging-draft
+          else
+            test -f draft-input/apk-build-config.json
+            cp -R draft-input/* .staging-draft/
+          fi
+
+          test -f .staging-draft/apk-build-config.json
+
+      - name: Unpack web source into android-wrapper/www
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          rm -rf android-wrapper/www
+          mkdir -p android-wrapper/www
+
+          PACKAGING=$(node -e "const c = require('./.staging-draft/apk-build-config.json'); console.log(c.webSource?.packaging || '');")
+          ARCHIVE_PATH=$(node -e "const c = require('./.staging-draft/apk-build-config.json'); console.log(c.webSource?.archivePath || '');")
+          ENTRY_PATH=$(node -e "const c = require('./.staging-draft/apk-build-config.json'); console.log(c.webSource?.entryPath || 'index.html');")
+
+          if [ "$PACKAGING" = "zip-archive" ]; then
+            test -f ".staging-draft/$ARCHIVE_PATH"
+            unzip -q ".staging-draft/$ARCHIVE_PATH" -d .staging-web-raw
+            if [ -f ".staging-web-raw/$ENTRY_PATH" ]; then
+              SRC_DIR=$(dirname ".staging-web-raw/$ENTRY_PATH")
+              cp -R "$SRC_DIR"/* android-wrapper/www/
+            else
+              cp -R .staging-web-raw/* android-wrapper/www/
+            fi
+          elif [ "$PACKAGING" = "single-html" ]; then
+            test -f ".staging-draft/$ARCHIVE_PATH"
+            cp ".staging-draft/$ARCHIVE_PATH" android-wrapper/www/index.html
+          else
+            echo "Packaging tidak valid: $PACKAGING"
+            exit 1
+          fi
+
+          test -f android-wrapper/www/index.html
+
+      - name: Apply metadata & icons to Capacitor Android
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync(".staging-draft/apk-build-config.json", "utf8"));
+            if (!cfg.appName || !cfg.packageName || !cfg.versionName || !cfg.versionCode) {
+              throw new Error("Metadata apk-build-config.json belum lengkap");
+            }
+
+            // 1. Update capacitor.config.json
+            const capPath = "android-wrapper/capacitor.config.json";
+            const cap = JSON.parse(fs.readFileSync(capPath, "utf8"));
+            cap.appId = cfg.packageName;
+            cap.appName = cfg.appName;
+            cap.webDir = "www";
+            fs.writeFileSync(capPath, JSON.stringify(cap, null, 2) + "\n");
+
+            // 2. Update build.gradle (namespace, applicationId, versionCode, versionName)
+            const gradlePath = "android-wrapper/android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            gradle = gradle.replace(/applicationId\s+"[^"]+"/, `applicationId "${cfg.packageName}"`);
+            gradle = gradle.replace(/namespace\s+"[^"]+"/, `namespace "${cfg.packageName}"`);
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${cfg.versionCode}`);
+            gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${cfg.versionName}"`);
+            fs.writeFileSync(gradlePath, gradle);
+
+            // 3. Update app_name di strings.xml
+            const stringsPath = "android-wrapper/android/app/src/main/res/values/strings.xml";
+            if (fs.existsSync(stringsPath)) {
+              const safeName = cfg.appName.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+              let xml = fs.readFileSync(stringsPath, "utf8");
+              xml = xml.replace(/(<string name="app_name">)[\s\S]*?(<\/string>)/, `$1${safeName}$2`);
+              fs.writeFileSync(stringsPath, xml);
+            }
+          '
+
+          # Salin 5 densitas ikon hasil auto-resize canvas
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            SRC=".staging-draft/icons/mipmap-${d}/ic_launcher.png"
+            DST="android-wrapper/android/app/src/main/res/mipmap-${d}/ic_launcher.png"
+            if [ -f "$SRC" ]; then
+              mkdir -p "$(dirname "$DST")"
+              cp "$SRC" "$DST"
+            fi
+          done
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        if: inputs.build_type == 'debug'
+        run: |
+          chmod +x android/gradlew
+          ./android/gradlew -p android assembleDebug
+
+      - name: Build & Sign Release APK
+        if: inputs.build_type == 'release'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/release-key.jks
+          chmod +x android/gradlew
+          ./android/gradlew -p android assembleRelease \
+            -Pandroid.injected.signing.store.file="$(pwd)/android/app/release-key.jks" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ inputs.build_type }}-apk
+          path: |
+            android-wrapper/android/app/build/outputs/apk/debug/*.apk
+            android-wrapper/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
