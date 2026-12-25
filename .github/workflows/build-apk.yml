@@ -94,24 +94,23 @@ jobs:
           if [ -n "$ICON" ]; then
             echo "ICON_PATH=$ICON" >> "$GITHUB_ENV"
             echo "Memakai ikon: $ICON"
-            for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
-              mkdir -p "$RES/$d"
-              cp -f "$ICON" "$RES/$d/ic_launcher.png"
-              cp -f "$ICON" "$RES/$d/ic_launcher_round.png"
-              cp -f "$ICON" "$RES/$d/ic_launcher_foreground.png"
-            done
           else
             echo "ICON_PATH=" >> "$GITHUB_ENV"
             echo "::warning::Tidak ditemukan ikon di draft."
           fi
 
+          APP_SLUG="App"
+          VER_NAME="1.0.0"
           if [ -f .work/draft/apk-build-config.json ]; then
-            node -e "
+            eval "$(node -e "
               const fs = require('fs');
               const cfg = JSON.parse(fs.readFileSync('.work/draft/apk-build-config.json', 'utf8'));
               const name = cfg.appName || 'App', pkg = cfg.packageName || 'com.example.app';
               const verName = cfg.versionName || '1.0.0', verCode = cfg.versionCode || 1;
-              console.log('App:', name, '| Pkg:', pkg, '| Ver:', verName, '(' + verCode + ')');
+              const slug = name.replace(/[^A-Za-z0-9]+/g, '') || 'App';
+              console.log('APP_SLUG=' + JSON.stringify(slug));
+              console.log('VER_NAME=' + JSON.stringify(verName));
+              console.error('App:', name, '| Pkg:', pkg, '| Ver:', verName, '(' + verCode + ')');
 
               const capPath = 'android-wrapper/capacitor.config.json';
               if (fs.existsSync(capPath)) {
@@ -152,8 +151,10 @@ jobs:
                   .replace(/versionName \".*\"/, 'versionName \"'+verName+'\"');
                 fs.writeFileSync(gradPath, g);
               }
-            "
+            ")"
           fi
+          echo "APP_SLUG=${APP_SLUG:-App}" >> "$GITHUB_ENV"
+          echo "VER_NAME=${VER_NAME:-1.0.0}" >> "$GITHUB_ENV"
 
       - name: Sync & Build APK
         if: steps.stage.outputs.exists == 'true'
@@ -185,6 +186,7 @@ jobs:
           fi
 
           if [ -n "${ICON_PATH:-}" ] && [ -f "$ICON_PATH" ]; then
+            rm -rf "$RES/mipmap-anydpi-v26" "$RES/mipmap-anydpi"
             for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
               mkdir -p "$RES/$d"
               cp -f "$ICON_PATH" "$RES/$d/ic_launcher.png"
@@ -201,10 +203,18 @@ jobs:
             ./gradlew assembleDebug
           fi
 
+          OUT_DIR="app/build/outputs/apk/${{ inputs.build_type }}"
+          mkdir -p /tmp/apk-out
+          cp -f "$OUT_DIR"/*.apk /tmp/apk-out/
+          for apk in /tmp/apk-out/*.apk; do
+            base="$(basename "$apk")"
+            cp -f "$apk" "$OUT_DIR/${APP_SLUG}-${VER_NAME}-${base}"
+          done
+
       - name: Upload APK Artifact
         if: steps.stage.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: app-${{ inputs.build_type }}-apk
-          path: android-wrapper/android/app/build/outputs/apk/${{ inputs.build_type }}/*.apk
+          name: ${{ env.APP_SLUG }}-${{ env.VER_NAME }}-${{ inputs.build_type }}
+          path: android-wrapper/android/app/build/outputs/apk/${{ inputs.build_type }}/${{ env.APP_SLUG }}-${{ env.VER_NAME }}-*.apk
           if-no-files-found: error
