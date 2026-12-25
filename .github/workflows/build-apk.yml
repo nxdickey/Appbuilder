@@ -117,13 +117,33 @@ jobs:
               if (fs.existsSync(capPath)) {
                 const cap = JSON.parse(fs.readFileSync(capPath, 'utf8'));
                 Object.assign(cap, { appId: pkg, appName: name, webDir: 'www' });
+                cap.plugins = cap.plugins || {};
+                cap.plugins.SplashScreen = {
+                  launchShowDuration: 0,
+                  launchAutoHide: true,
+                  showSpinner: false
+                };
                 fs.writeFileSync(capPath, JSON.stringify(cap, null, 2));
               }
+
               const strPath = '$RES/values/strings.xml';
               if (fs.existsSync(strPath)) {
                 const esc = name.replace(/[&<>']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;',\"'\":'&apos;'}[m]));
-                fs.writeFileSync(strPath, fs.readFileSync(strPath, 'utf8').replace(/<string name=\"app_name\">[\\s\\S]*?<\\/string>/, '<string name=\"app_name\">'+esc+'</string>'));
+                let s = fs.readFileSync(strPath, 'utf8')
+                  .replace(/<string name=\"app_name\">[\\s\\S]*?<\\/string>/, '<string name=\"app_name\">'+esc+'</string>');
+                if (/<string name=\"title_activity_main\">/.test(s)) {
+                  s = s.replace(/<string name=\"title_activity_main\">[\\s\\S]*?<\\/string>/, '<string name=\"title_activity_main\">'+esc+'</string>');
+                }
+                fs.writeFileSync(strPath, s);
               }
+
+              const manPath = 'android-wrapper/android/app/src/main/AndroidManifest.xml';
+              if (fs.existsSync(manPath)) {
+                const m = fs.readFileSync(manPath, 'utf8')
+                  .replace(/android:label=\"@string\\/title_activity_main\"/g, 'android:label=\"@string/app_name\"');
+                fs.writeFileSync(manPath, m);
+              }
+
               const gradPath = 'android-wrapper/android/app/build.gradle';
               if (fs.existsSync(gradPath)) {
                 let g = fs.readFileSync(gradPath, 'utf8')
