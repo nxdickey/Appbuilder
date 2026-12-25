@@ -207,8 +207,7 @@ jobs:
           mkdir -p /tmp/apk-out
           cp -f "$OUT_DIR"/*.apk /tmp/apk-out/
           for apk in /tmp/apk-out/*.apk; do
-            base="$(basename "$apk")"
-            cp -f "$apk" "$OUT_DIR/${APP_SLUG}-${VER_NAME}-${base}"
+            cp -f "$apk" "$OUT_DIR/${APP_SLUG}-${VER_NAME}-${{ inputs.build_type }}.apk"
           done
 
       - name: Upload APK Artifact
