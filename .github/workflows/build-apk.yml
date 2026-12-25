@@ -168,6 +168,22 @@ jobs:
           (cd android-wrapper && ([ -f package-lock.json ] && npm ci || npm install) && npx cap sync android)
 
           RES="android-wrapper/android/app/src/main/res"
+          rm -f "$RES"/drawable*/splash*.png "$RES"/drawable*/splash*.xml "$RES"/layout/*splash*.xml 2>/dev/null || true
+
+          STYLES="$RES/values/styles.xml"
+          if [ -f "$STYLES" ]; then
+            node << 'EOF'
+          const fs = require('fs');
+          const p = 'android-wrapper/android/app/src/main/res/values/styles.xml';
+          let s = fs.readFileSync(p, 'utf8');
+          s = s.replace(
+            /(<style name="AppTheme\.NoActionBarLaunch"[^>]*>)[\s\S]*?(<\/style>)/,
+            '$1\n        <item name="windowActionBar">false</item>\n        <item name="windowNoTitle">true</item>\n        <item name="android:background">#0b0f17</item>\n    $2'
+          );
+          fs.writeFileSync(p, s);
+          EOF
+          fi
+
           if [ -n "${ICON_PATH:-}" ] && [ -f "$ICON_PATH" ]; then
             for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
               mkdir -p "$RES/$d"
