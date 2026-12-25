@@ -56,7 +56,7 @@ jobs:
 
           if [ -f .work/draft/web/source.zip ]; then
             unzip -q .work/draft/web/source.zip -d .work/web
-          else
+          elif [ -f .work/draft/web/index.html ]; then
             cp .work/draft/web/index.html .work/web/index.html
           fi
 
@@ -67,6 +67,7 @@ jobs:
           fi
 
       - name: Apply web, icons & metadata
+        id: apply
         if: steps.stage.outputs.exists == 'true'
         shell: bash
         run: |
@@ -75,8 +76,23 @@ jobs:
           mkdir -p android-wrapper/www && rm -rf android-wrapper/www/*
           cp -r .work/web/. android-wrapper/www/
 
-          ICON=$(find .work/draft -type f \( -path "*/mipmap-xxxhdpi/ic_launcher.png" -o -iname "*icon*.png" -o -iname "*logo*.png" \) | head -n 1 || true)
+          ICON=""
+          for candidate in \
+            ".work/draft/icons/mipmap-xxxhdpi/ic_launcher.png" \
+            ".work/draft/icon.png" \
+            ".work/draft/icons/mipmap-xxhdpi/ic_launcher.png"
+          do
+            if [ -f "$candidate" ] && [ "$(wc -c < "$candidate")" -gt 1024 ]; then
+              ICON="$candidate"
+              break
+            fi
+          done
+          if [ -z "$ICON" ]; then
+            ICON=$(find .work/draft -type f \( -path "*/mipmap-xxxhdpi/ic_launcher.png" -o -iname "*icon*.png" -o -iname "*logo*.png" \) | head -n 1 || true)
+          fi
+
           if [ -n "$ICON" ]; then
+            echo "ICON_PATH=$ICON" >> "$GITHUB_ENV"
             echo "Memakai ikon: $ICON"
             for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
               mkdir -p "$RES/$d"
@@ -85,6 +101,7 @@ jobs:
               cp -f "$ICON" "$RES/$d/ic_launcher_foreground.png"
             done
           else
+            echo "ICON_PATH=" >> "$GITHUB_ENV"
             echo "::warning::Tidak ditemukan ikon di draft."
           fi
 
@@ -129,6 +146,17 @@ jobs:
         run: |
           set -euo pipefail
           (cd android-wrapper && ([ -f package-lock.json ] && npm ci || npm install) && npx cap sync android)
+
+          RES="android-wrapper/android/app/src/main/res"
+          if [ -n "${ICON_PATH:-}" ] && [ -f "$ICON_PATH" ]; then
+            for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+              mkdir -p "$RES/$d"
+              cp -f "$ICON_PATH" "$RES/$d/ic_launcher.png"
+              cp -f "$ICON_PATH" "$RES/$d/ic_launcher_round.png"
+              cp -f "$ICON_PATH" "$RES/$d/ic_launcher_foreground.png"
+            done
+          fi
+
           cd android-wrapper/android && chmod +x gradlew
           if [ "${{ inputs.build_type }}" = "release" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
