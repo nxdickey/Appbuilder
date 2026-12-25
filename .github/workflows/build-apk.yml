@@ -77,10 +77,15 @@ jobs:
 
           ICON=$(find .work/draft -type f \( -path "*/mipmap-xxxhdpi/ic_launcher.png" -o -iname "*icon*.png" -o -iname "*logo*.png" \) | head -n 1 || true)
           if [ -n "$ICON" ]; then
+            echo "Memakai ikon: $ICON"
             for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
               mkdir -p "$RES/$d"
-              cp "$ICON" "$RES/$d/ic_launcher.png" "$RES/$d/ic_launcher_round.png" "$RES/$d/ic_launcher_foreground.png"
+              cp -f "$ICON" "$RES/$d/ic_launcher.png"
+              cp -f "$ICON" "$RES/$d/ic_launcher_round.png"
+              cp -f "$ICON" "$RES/$d/ic_launcher_foreground.png"
             done
+          else
+            echo "::warning::Tidak ditemukan ikon di draft."
           fi
 
           if [ -f .work/draft/apk-build-config.json ]; then
@@ -89,6 +94,8 @@ jobs:
               const cfg = JSON.parse(fs.readFileSync('.work/draft/apk-build-config.json', 'utf8'));
               const name = cfg.appName || 'App', pkg = cfg.packageName || 'com.example.app';
               const verName = cfg.versionName || '1.0.0', verCode = cfg.versionCode || 1;
+              console.log('App:', name, '| Pkg:', pkg, '| Ver:', verName, '(' + verCode + ')');
+
               const capPath = 'android-wrapper/capacitor.config.json';
               if (fs.existsSync(capPath)) {
                 const cap = JSON.parse(fs.readFileSync(capPath, 'utf8'));
@@ -98,7 +105,7 @@ jobs:
               const strPath = '$RES/values/strings.xml';
               if (fs.existsSync(strPath)) {
                 const esc = name.replace(/[&<>']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;',\"'\":'&apos;'}[m]));
-                fs.writeFileSync(strPath, fs.readFileSync(strPath, 'utf8').replace(/<string name=\"app_name\">.*?<\/string>/, '<string name=\"app_name\">'+esc+'</string>'));
+                fs.writeFileSync(strPath, fs.readFileSync(strPath, 'utf8').replace(/<string name=\"app_name\">[\\s\\S]*?<\\/string>/, '<string name=\"app_name\">'+esc+'</string>'));
               }
               const gradPath = 'android-wrapper/android/app/build.gradle';
               if (fs.existsSync(gradPath)) {
